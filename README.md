@@ -1,6 +1,6 @@
-# myRadio
 
 <p align="center">
+# myRadio
   <img src="images/logo-color.png" alt="myRadio Logo" width="50%">
 </p>
 
@@ -50,12 +50,6 @@ myRadio is derived from projects distributed under the GNU General Public Licens
 
 Firmware distribution and access to the corresponding source code are subject to the applicable license requirements.
 
----
-
-<p align="center">
-  <strong>myRadio</strong><br>
-  <em>Your radio. Your music. Your choice.</em>
-</p>
 
 ## Install myRadio
 
@@ -85,3 +79,10 @@ I'll be happy to review your request and consider preparing a firmware build for
 Custom builds are offered voluntarily and free of charge, depending on my availability and the hardware involved.
 
 Please note that submitting a configuration does not guarantee that a custom build will be provided.
+
+---
+
+<p align="center">
+  <strong>myRadio</strong><br>
+  <em>Your radio. Your music. Your choice.</em>
+</p>
