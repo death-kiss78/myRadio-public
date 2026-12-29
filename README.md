@@ -1,4 +1,4 @@
-# myRadio
+<h1 align="center">myRadio</h1>
 
 <p align="center">
   <img src="images/logo-color.png" alt="myRadio Logo" width="50%">
@@ -46,6 +46,8 @@ I'm happy to consider individual requests, depending on my availability and the 
 
 **Contact:** [av3ntura78@gmail.com](mailto:av3ntura78@gmail.com)
 
+---
+
 ## Development & Licensing
 
 The main development repository is maintained privately.
@@ -54,6 +56,7 @@ myRadio is derived from projects distributed under the GNU General Public Licens
 
 Firmware distribution and access to the corresponding source code are subject to the applicable license requirements.
 
+---
 
 ## Install myRadio
 
@@ -65,6 +68,7 @@ Use the online firmware flasher to browse available releases and install a compa
 
 **Important:** Make sure you select a firmware build compatible with your hardware. Installing an incompatible firmware may prevent your device from working correctly.
 
+---
 
 ## Request a Custom Firmware Build
 
