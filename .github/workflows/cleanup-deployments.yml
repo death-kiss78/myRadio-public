@@ -1,6 +1,7 @@
 name: Cleanup Deployments
 
 on:
+  workflow_call:
   workflow_dispatch:
 
 permissions:

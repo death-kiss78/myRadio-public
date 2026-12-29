@@ -1,0 +1,34 @@
+name: ALL IN ONE - myRadio Publish
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+  deployments: write
+
+concurrency:
+  group: myradio-all-in-one
+  cancel-in-progress: false
+
+jobs:
+  sync_releases:
+    name: '1 - Full Release Mirror'
+    uses: ./.github/workflows/sync-releases.yml
+    with:
+      apply_changes: true
+    secrets: inherit
+
+  build_pages:
+    name: '2 - Build and Deploy Pages'
+    needs: sync_releases
+    uses: ./.github/workflows/build-deploy-page-public.yml
+    secrets: inherit
+
+  cleanup_deployments:
+    name: '3 - Cleanup Deployments'
+    needs: build_pages
+    uses: ./.github/workflows/cleanup-deployments.yml
+    secrets: inherit

@@ -1,6 +1,12 @@
 name: Full Release Mirror - private to public
 
 on:
+  workflow_call:
+    inputs:
+      apply_changes:
+        type: boolean
+        required: false
+        default: false
   workflow_dispatch:
     inputs:
       apply_changes:
