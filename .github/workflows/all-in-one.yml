@@ -2,6 +2,8 @@ name: ALL IN ONE - myRadio Publish
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
 
 permissions:
   contents: write
