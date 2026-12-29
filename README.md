@@ -18,6 +18,8 @@ The project builds upon the work of previous developers while introducing my own
 
 Development is maintained privately, while selected firmware builds and documentation are made publicly available.
 
+---
+
 ## Project Heritage
 
 myRadio follows the development lineage:
@@ -27,6 +29,8 @@ myRadio follows the development lineage:
 I acknowledge and sincerely appreciate the work of the original authors and contributors who made this project possible.
 
 Their contributions form the foundation upon which myRadio continues to evolve.
+
+---
 
 ## Firmware Usage & Support
 
