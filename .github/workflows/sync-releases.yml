@@ -1,0 +1,96 @@
+name: Sync Private myRadio Release to Public
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-public-releases
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GH_PRIVATE_TOKEN }}
+      PRIVATE_REPO: death-kiss78/myRadio
+      PUBLIC_REPO: death-kiss78/myRadio-public
+      PUBLIC_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify credentials and locate latest stable release
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || { echo 'Missing GH_PRIVATE_TOKEN'; exit 1; }
+          RELEASE_JSON=$(gh api "repos/$PRIVATE_REPO/releases/latest")
+          TAG=$(jq -r '.tag_name' <<< "$RELEASE_JSON")
+          test -n "$TAG" && test "$TAG" != null
+          test "$(jq -r '.draft' <<< "$RELEASE_JSON")" = false
+          test "$(jq -r '.prerelease' <<< "$RELEASE_JSON")" = false
+          ASSETS=$(jq -r '.assets | length' <<< "$RELEASE_JSON")
+          test "$ASSETS" -gt 0 || { echo 'Source release has no attached assets'; exit 1; }
+          jq -e '.assets | any(.name == "version.txt")' <<< "$RELEASE_JSON" > /dev/null || { echo 'Missing version.txt'; exit 1; }
+          jq -e '.assets | any(.name | endswith(".bin"))' <<< "$RELEASE_JSON" > /dev/null || { echo 'Missing .bin files'; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Source release: $TAG ($ASSETS attached files)"
+
+      - name: Download ALL attached assets from private release
+        shell: bash
+        env:
+          TAG: ${{ steps.source.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          gh release download "$TAG" --repo "$PRIVATE_REPO" --dir release-assets
+          test -s release-assets/version.txt
+          find release-assets -maxdepth 1 -type f -name '*.bin' | grep -q .
+          echo 'Downloaded assets:'
+          find release-assets -maxdepth 1 -type f -printf '%f (%s bytes)\n' | sort
+
+      - name: Create or update public release
+        shell: bash
+        env:
+          TAG: ${{ steps.source.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The public repo must have a main branch. A release may create its tag there.
+          if gh release view "$TAG" --repo "$PUBLIC_REPO" >/dev/null 2>&1; then
+            echo "Public release $TAG already exists. Checking its assets."
+          else
+            gh release create "$TAG" --repo "$PUBLIC_REPO" \
+              --target main --title "$TAG" \
+              --notes "Public myRadio firmware binaries for version $TAG." \
+              --draft
+            echo "Created draft release $TAG"
+          fi
+
+          # Never silently overwrite a different file under an existing name.
+          mkdir -p existing-assets
+          for file in release-assets/*; do
+            [ -f "$file" ] || continue
+            name=$(basename "$file")
+            if gh api "repos/$PUBLIC_REPO/releases/tags/$TAG" \
+                --jq '.assets[].name' | grep -Fxq "$name"; then
+              gh release download "$TAG" --repo "$PUBLIC_REPO" \
+                --pattern "$name" --dir existing-assets
+              if cmp -s "$file" "existing-assets/$name"; then
+                echo "Already identical: $name"
+              else
+                echo "ERROR: Public asset differs: $name. No overwrite performed."
+                exit 1
+              fi
+            else
+              gh release upload "$TAG" "$file" --repo "$PUBLIC_REPO"
+              echo "Uploaded: $name"
+            fi
+          done
+
+          # Publish only after all assets are available.
+          RELEASE_ID=$(gh api "repos/$PUBLIC_REPO/releases/tags/$TAG" --jq '.id')
+          gh api --method PATCH "repos/$PUBLIC_REPO/releases/$RELEASE_ID" \
+            -F draft=false > /dev/null
+          echo "Published: https://github.com/$PUBLIC_REPO/releases/tag/$TAG"
