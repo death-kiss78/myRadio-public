@@ -1,6 +1,6 @@
+# myRadio
 
 <p align="center">
-# myRadio
   <img src="images/logo-color.png" alt="myRadio Logo" width="50%">
 </p>
 
