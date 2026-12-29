@@ -50,47 +50,64 @@ jobs:
           echo 'Downloaded assets:'
           find release-assets -maxdepth 1 -type f -printf '%f (%s bytes)\n' | sort
 
-      - name: Create or update public release
+      - name: Complete or create public release
         shell: bash
         env:
           TAG: ${{ steps.source.outputs.tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # The public repo must have a main branch. A release may create its tag there.
-          if gh release view "$TAG" --repo "$PUBLIC_REPO" >/dev/null 2>&1; then
-            echo "Public release $TAG already exists. Checking its assets."
-          else
+          # List releases includes drafts. /releases/tags/TAG can return 404 for drafts.
+          find_release() {
+            gh api --paginate "repos/$PUBLIC_REPO/releases?per_page=100" \
+              --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n 1
+          }
+          RELEASE_ID=$(find_release)
+          if [ -z "$RELEASE_ID" ]; then
+            echo "Creating draft for $TAG"
             gh release create "$TAG" --repo "$PUBLIC_REPO" \
               --target main --title "$TAG" \
-              --notes "Public myRadio firmware binaries for version $TAG." \
-              --draft
-            echo "Created draft release $TAG"
+              --notes "Public myRadio firmware binaries for version $TAG." --draft
+            RELEASE_ID=$(find_release)
           fi
+          test -n "$RELEASE_ID" || { echo 'Could not find release ID'; exit 1; }
+          echo "Release ID: $RELEASE_ID"
 
-          # Never silently overwrite a different file under an existing name.
-          mkdir -p existing-assets
           for file in release-assets/*; do
             [ -f "$file" ] || continue
             name=$(basename "$file")
-            if gh api "repos/$PUBLIC_REPO/releases/tags/$TAG" \
-                --jq '.assets[].name' | grep -Fxq "$name"; then
-              gh release download "$TAG" --repo "$PUBLIC_REPO" \
-                --pattern "$name" --dir existing-assets
-              if cmp -s "$file" "existing-assets/$name"; then
-                echo "Already identical: $name"
-              else
-                echo "ERROR: Public asset differs: $name. No overwrite performed."
+            # Query by release ID so drafts work too.
+            asset=$(gh api "repos/$PUBLIC_REPO/releases/$RELEASE_ID/assets?per_page=100" \
+              --jq ".[] | select(.name == \"$name\") | [.size, .digest] | @tsv" | head -n 1)
+            if [ -n "$asset" ]; then
+              local_size=$(stat -c %s "$file")
+              remote_size=$(printf '%s' "$asset" | cut -f1)
+              remote_digest=$(printf '%s' "$asset" | cut -f2)
+              local_digest="sha256:$(sha256sum "$file" | cut -d ' ' -f1)"
+              if [ "$local_size" != "$remote_size" ]; then
+                echo "ERROR: Different asset size for $name. Refusing overwrite."
                 exit 1
               fi
+              if [ -n "$remote_digest" ] && [ "$remote_digest" != null ] && [ "$remote_digest" != "$local_digest" ]; then
+                echo "ERROR: Different asset checksum for $name. Refusing overwrite."
+                exit 1
+              fi
+              echo "Already uploaded: $name"
             else
               gh release upload "$TAG" "$file" --repo "$PUBLIC_REPO"
               echo "Uploaded: $name"
             fi
           done
 
-          # Publish only after all assets are available.
-          RELEASE_ID=$(gh api "repos/$PUBLIC_REPO/releases/tags/$TAG" --jq '.id')
+          # Confirm every source asset is present before making OTA public.
+          for file in release-assets/*; do
+            [ -f "$file" ] || continue
+            name=$(basename "$file")
+            gh api "repos/$PUBLIC_REPO/releases/$RELEASE_ID/assets?per_page=100" \
+              --jq '.[].name' | grep -Fxq "$name" || {
+                echo "Missing public asset: $name"; exit 1;
+              }
+          done
           gh api --method PATCH "repos/$PUBLIC_REPO/releases/$RELEASE_ID" \
             -F draft=false > /dev/null
           echo "Published: https://github.com/$PUBLIC_REPO/releases/tag/$TAG"
