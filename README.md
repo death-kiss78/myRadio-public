@@ -56,3 +56,32 @@ Firmware distribution and access to the corresponding source code are subject to
   <strong>myRadio</strong><br>
   <em>Your radio. Your music. Your choice.</em>
 </p>
+
+## Install myRadio
+
+Want to try myRadio on your ESP32 device?
+
+Use the online firmware flasher to browse available releases and install a compatible firmware build directly from your browser.
+
+**[🚀 Open myRadio Firmware Flasher](https://death-kiss78.github.io/myRadio-public/flasher.html)**
+
+**Important:** Make sure you select a firmware build compatible with your hardware. Installing an incompatible firmware may prevent your device from working correctly.
+
+
+## Request a Custom Firmware Build
+
+Interested in running myRadio on your own ESP32 hardware?
+
+If your device is not included in the available firmware releases, you can use the Board Configuration Generator to prepare the hardware information needed for a custom build.
+
+**[🛠️ Open Board Configuration Generator](https://death-kiss78.github.io/myRadio-public/myoptions/generator.html)**
+
+Once you've prepared your configuration, send it to me by email:
+
+**[📧 av3ntura78@gmail.com](mailto:av3ntura78@gmail.com)**
+
+I'll be happy to review your request and consider preparing a firmware build for your device.
+
+Custom builds are offered voluntarily and free of charge, depending on my availability and the hardware involved.
+
+Please note that submitting a configuration does not guarantee that a custom build will be provided.
