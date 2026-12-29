@@ -1,113 +1,185 @@
-name: Sync Private myRadio Release to Public
+name: Full Release Mirror - private to public
 
 on:
   workflow_dispatch:
+    inputs:
+      apply_changes:
+        description: 'Apply changes, including deletions (false = preview only)'
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 concurrency:
-  group: sync-public-releases
+  group: full-release-mirror
   cancel-in-progress: false
 
 jobs:
-  sync:
+  mirror:
     runs-on: ubuntu-latest
+    timeout-minutes: 360
     env:
-      GH_TOKEN: ${{ secrets.GH_PRIVATE_TOKEN }}
       PRIVATE_REPO: death-kiss78/myRadio
       PUBLIC_REPO: death-kiss78/myRadio-public
-      PUBLIC_TOKEN: ${{ github.token }}
+      PRIVATE_TOKEN: ${{ secrets.GH_PRIVATE_TOKEN }}
+      PUBLIC_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      APPLY: ${{ inputs.apply_changes }}
     steps:
-      - name: Verify credentials and locate latest stable release
-        id: source
+      - name: Mirror all release assets, metadata and associated tags
         shell: bash
         run: |
           set -euo pipefail
-          test -n "$GH_TOKEN" || { echo 'Missing GH_PRIVATE_TOKEN'; exit 1; }
-          RELEASE_JSON=$(gh api "repos/$PRIVATE_REPO/releases/latest")
-          TAG=$(jq -r '.tag_name' <<< "$RELEASE_JSON")
-          test -n "$TAG" && test "$TAG" != null
-          test "$(jq -r '.draft' <<< "$RELEASE_JSON")" = false
-          test "$(jq -r '.prerelease' <<< "$RELEASE_JSON")" = false
-          ASSETS=$(jq -r '.assets | length' <<< "$RELEASE_JSON")
-          test "$ASSETS" -gt 0 || { echo 'Source release has no attached assets'; exit 1; }
-          jq -e '.assets | any(.name == "version.txt")' <<< "$RELEASE_JSON" > /dev/null || { echo 'Missing version.txt'; exit 1; }
-          jq -e '.assets | any(.name | endswith(".bin"))' <<< "$RELEASE_JSON" > /dev/null || { echo 'Missing .bin files'; exit 1; }
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "Source release: $TAG ($ASSETS attached files)"
+          python3 - <<'PY'
+          import hashlib, json, os, tempfile, urllib.request, urllib.error, urllib.parse, time
+          from pathlib import Path
 
-      - name: Download ALL attached assets from private release
-        shell: bash
-        env:
-          TAG: ${{ steps.source.outputs.tag }}
-        run: |
-          set -euo pipefail
-          mkdir -p release-assets
-          gh release download "$TAG" --repo "$PRIVATE_REPO" --dir release-assets
-          test -s release-assets/version.txt
-          find release-assets -maxdepth 1 -type f -name '*.bin' | grep -q .
-          echo 'Downloaded assets:'
-          find release-assets -maxdepth 1 -type f -printf '%f (%s bytes)\n' | sort
+          private = os.environ['PRIVATE_REPO']
+          public = os.environ['PUBLIC_REPO']
+          src_token = os.environ['PRIVATE_TOKEN']
+          dst_token = os.environ['PUBLIC_TOKEN']
+          apply = os.environ.get('APPLY', 'false').lower() == 'true'
+          if not src_token or not dst_token:
+              raise SystemExit('Missing GH_PRIVATE_TOKEN or GITHUB_TOKEN')
 
-      - name: Complete or create public release
-        shell: bash
-        env:
-          TAG: ${{ steps.source.outputs.tag }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          # List releases includes drafts. /releases/tags/TAG can return 404 for drafts.
-          find_release() {
-            gh api --paginate "repos/$PUBLIC_REPO/releases?per_page=100" \
-              --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n 1
-          }
-          RELEASE_ID=$(find_release)
-          if [ -z "$RELEASE_ID" ]; then
-            echo "Creating draft for $TAG"
-            gh release create "$TAG" --repo "$PUBLIC_REPO" \
-              --target main --title "$TAG" \
-              --notes "Public myRadio firmware binaries for version $TAG." --draft
-            RELEASE_ID=$(find_release)
-          fi
-          test -n "$RELEASE_ID" || { echo 'Could not find release ID'; exit 1; }
-          echo "Release ID: $RELEASE_ID"
+          def call(url, token, method='GET', data=None, content_type=None, accept='application/vnd.github+json'):
+              headers = {'Authorization': 'Bearer ' + token, 'Accept': accept,
+                         'User-Agent': 'myRadio-Full-Release-Mirror'}
+              if content_type: headers['Content-Type'] = content_type
+              for attempt in range(3):
+                  req = urllib.request.Request(url, data=data, headers=headers, method=method)
+                  try:
+                      with urllib.request.urlopen(req, timeout=180) as r:
+                          return r.read(), dict(r.headers)
+                  except urllib.error.HTTPError as e:
+                      if e.code in (429, 500, 502, 503, 504) and attempt < 2:
+                          time.sleep(3 * (attempt + 1)); continue
+                      raise RuntimeError(f'{method} {url.split("?")[0]}: HTTP {e.code}: {e.read(300).decode(errors="replace")}') from None
+                  except (TimeoutError, urllib.error.URLError):
+                      if attempt == 2: raise
+                      time.sleep(3 * (attempt + 1))
 
-          for file in release-assets/*; do
-            [ -f "$file" ] || continue
-            name=$(basename "$file")
-            # Query by release ID so drafts work too.
-            asset=$(gh api "repos/$PUBLIC_REPO/releases/$RELEASE_ID/assets?per_page=100" \
-              --jq ".[] | select(.name == \"$name\") | [.size, .digest] | @tsv" | head -n 1)
-            if [ -n "$asset" ]; then
-              local_size=$(stat -c %s "$file")
-              remote_size=$(printf '%s' "$asset" | cut -f1)
-              remote_digest=$(printf '%s' "$asset" | cut -f2)
-              local_digest="sha256:$(sha256sum "$file" | cut -d ' ' -f1)"
-              if [ "$local_size" != "$remote_size" ]; then
-                echo "ERROR: Different asset size for $name. Refusing overwrite."
-                exit 1
-              fi
-              if [ -n "$remote_digest" ] && [ "$remote_digest" != null ] && [ "$remote_digest" != "$local_digest" ]; then
-                echo "ERROR: Different asset checksum for $name. Refusing overwrite."
-                exit 1
-              fi
-              echo "Already uploaded: $name"
-            else
-              gh release upload "$TAG" "$file" --repo "$PUBLIC_REPO"
-              echo "Uploaded: $name"
-            fi
-          done
+          def api(repo, path, token, method='GET', payload=None):
+              data = None if payload is None else json.dumps(payload).encode()
+              result, _ = call(f'https://api.github.com/repos/{repo}/{path}', token, method, data,
+                               'application/json' if data is not None else None)
+              return json.loads(result) if result else None
 
-          # Confirm every source asset is present before making OTA public.
-          for file in release-assets/*; do
-            [ -f "$file" ] || continue
-            name=$(basename "$file")
-            gh api "repos/$PUBLIC_REPO/releases/$RELEASE_ID/assets?per_page=100" \
-              --jq '.[].name' | grep -Fxq "$name" || {
-                echo "Missing public asset: $name"; exit 1;
-              }
-          done
-          gh api --method PATCH "repos/$PUBLIC_REPO/releases/$RELEASE_ID" \
-            -F draft=false > /dev/null
-          echo "Published: https://github.com/$PUBLIC_REPO/releases/tag/$TAG"
+          def all_pages(repo, path, token):
+              items = []
+              page = 1
+              while True:
+                  sep = '&' if '?' in path else '?'
+                  batch = api(repo, f'{path}{sep}per_page=100&page={page}', token)
+                  if not isinstance(batch, list): raise RuntimeError('Expected paginated list')
+                  items.extend(batch)
+                  if len(batch) < 100: return items
+                  page += 1
+                  if page > 100: raise RuntimeError('Too many pages; aborting for safety')
+
+          def download(url, token, destination, expected=None):
+              headers = {'Authorization': 'Bearer ' + token,
+                         'Accept': 'application/octet-stream',
+                         'User-Agent': 'myRadio-Full-Release-Mirror'}
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=300) as r, open(destination, 'wb') as out:
+                  digest = hashlib.sha256()
+                  count = 0
+                  while True:
+                      chunk = r.read(1024 * 1024)
+                      if not chunk: break
+                      out.write(chunk); digest.update(chunk); count += len(chunk)
+              if expected is not None and count != expected:
+                  raise RuntimeError(f'Asset size mismatch: {count} != {expected}')
+              return digest.hexdigest()
+
+          def upload(release_id, name, path):
+              # GitHub's upload endpoint accepts the raw binary body, not multipart.
+              url = (f'https://uploads.github.com/repos/{public}/releases/{release_id}/assets?'
+                     + urllib.parse.urlencode({'name': name}))
+              data = path.read_bytes()
+              call(url, dst_token, 'POST', data, 'application/octet-stream')
+
+          source_list = all_pages(private, 'releases', src_token)
+          target_list = all_pages(public, 'releases', dst_token)
+          # Drafts are intentionally excluded: only released firmware should become public.
+          source = {r['tag_name']: r for r in source_list if not r['draft'] and not r['prerelease']}
+          target = {r['tag_name']: r for r in target_list}
+          if len(source) != len([r for r in source_list if not r['draft'] and not r['prerelease']]):
+              raise RuntimeError('Duplicate source release tags')
+          print('Mode:', 'APPLY' if apply else 'PREVIEW', '| source stable releases:', len(source),
+                '| public releases:', len(target), flush=True)
+          if not source:
+              raise RuntimeError('No stable source releases; refusing to delete public releases')
+
+          with tempfile.TemporaryDirectory() as td:
+              work = Path(td)
+              for tag, release in sorted(source.items(), key=lambda item: item[1].get('created_at') or ''):
+                  assets = all_pages(private, f'releases/{release["id"]}/assets', src_token)
+                  if not assets or len({a['name'] for a in assets}) != len(assets):
+                      raise RuntimeError(f'Missing or duplicate source assets: {tag}')
+                  if not any(a['name'] == 'version.txt' for a in assets) or not any(a['name'].endswith('.bin') for a in assets):
+                      raise RuntimeError(f'Incomplete OTA release {tag}: missing version.txt or .bin')
+                  print(f'RELEASE {tag}: {len(assets)} assets', flush=True)
+                  if not apply: continue
+                  existing = target.get(tag)
+                  if existing is None:
+                      existing = api(public, 'releases', dst_token, 'POST', {
+                          'tag_name': tag, 'target_commitish': 'main',
+                          'name': release.get('name') or tag, 'body': release.get('body') or '',
+                          'draft': True, 'prerelease': False,
+                      })
+                      target[tag] = existing
+                  rid = existing['id']
+                  old_assets = {a['name']: a for a in all_pages(public, f'releases/{rid}/assets', dst_token)}
+                  names = set()
+                  for asset in assets:
+                      name = asset['name']; names.add(name)
+                      if name in ('', '.', '..') or '/' in name or '\\' in name:
+                          raise RuntimeError('Unsafe asset name')
+                      srcfile = work / 'source_asset'
+                      source_hash = download(asset['url'], src_token, srcfile, asset['size'])
+                      old = old_assets.get(name)
+                      if old:
+                          dstfile = work / 'public_asset'
+                          try:
+                              target_hash = download(old['url'], dst_token, dstfile, old['size'])
+                          except Exception as e:
+                              raise RuntimeError(f'Cannot verify public asset {tag}/{name}: {e}')
+                          if target_hash == source_hash:
+                              print('  unchanged:', name, flush=True); continue
+                          api(public, f'releases/assets/{old["id"]}', dst_token, 'DELETE')
+                      upload(rid, name, srcfile)
+                      print('  uploaded:', name, flush=True)
+                  for name, old in old_assets.items():
+                      if name not in names:
+                          api(public, f'releases/assets/{old["id"]}', dst_token, 'DELETE')
+                          print('  removed obsolete asset:', name, flush=True)
+                  api(public, f'releases/{rid}', dst_token, 'PATCH', {
+                      'name': release.get('name') or tag, 'body': release.get('body') or '',
+                      'draft': False, 'prerelease': False, 'make_latest': 'false'
+                  })
+
+          # Deletions only after every source release was successfully mirrored.
+          obsolete = sorted(set(target) - set(source))
+          print('Obsolete public releases:', obsolete, flush=True)
+          if apply:
+              for tag in obsolete:
+                  rid = target[tag]['id']
+                  api(public, f'releases/{rid}', dst_token, 'DELETE')
+                  print('Deleted obsolete release:', tag, flush=True)
+                  # Remove only tags that belong to obsolete releases; never unrelated tags.
+                  ref = urllib.parse.quote('tags/' + tag, safe='/')
+                  try:
+                      api(public, f'git/refs/{ref}', dst_token, 'DELETE')
+                      print('Deleted obsolete release tag:', tag, flush=True)
+                  except RuntimeError as e:
+                      if 'HTTP 404' not in str(e): raise
+              newest = max(source.items(), key=lambda item: item[1].get('created_at') or '')[0]
+              api(public, f'releases/{target[newest]["id"]}', dst_token, 'PATCH', {'make_latest': 'true'})
+              print('Latest OTA release:', newest, flush=True)
+              print('Full release mirror completed.', flush=True)
+          else:
+              print('PREVIEW complete. Run again with apply_changes=true to synchronize.', flush=True)
+          PY
